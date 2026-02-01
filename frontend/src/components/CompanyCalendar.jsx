@@ -5,6 +5,7 @@ import timeGridPlugin from "@fullcalendar/timegrid"
 import interactionPlugin from "@fullcalendar/interaction"
 import esLocale from "@fullcalendar/core/locales/es"
 import Papa from "papaparse"
+import * as XLSX from "xlsx"
 import {
   CalendarDays,
   ChevronLeft,
@@ -111,6 +112,7 @@ const fallbackEvents = [
     Descripcion: "Revisión mensual de KPIs y prioridades estratégicas.",
     Responsable: "María Torres",
     Tipo: "Dirección",
+    Prioridad: "Media",
     Enlace: "https://meet.google.com/ejecutivo",
   },
 ]
@@ -136,6 +138,68 @@ const areaStyles = {
   Legal: "bg-amber-600 text-white",
   General: "bg-brand-700 text-white",
   "Sin área": "bg-slate-500 text-white",
+}
+
+const componentColors = {
+  "Apoyo en Puestos de Votación": "bg-blue-700 text-white",
+  "App_Asistencia y Reporte Real": "bg-cyan-700 text-white",
+  "App_Consulta Credenciales": "bg-indigo-700 text-white",
+  "BI-Análitica": "bg-emerald-700 text-white",
+  "Cartilla ABC Testigos Electorales": "bg-rose-600 text-white",
+  "Ciberseguridad y Seguridad de la Información": "bg-slate-800 text-white",
+  "Cronograma PMO": "bg-amber-600 text-white",
+  "Estrategia de Comunicación": "bg-purple-700 text-white",
+  "Herramienta Custodio": "bg-teal-700 text-white",
+  "Medios de Capacitación - Actores Electorales": "bg-fuchsia-700 text-white",
+  "Mesa de Ayuda": "bg-sky-700 text-white",
+  "SIMAE (Sistema Nacional de Monitoreo y Análitica Electoral)":
+    "bg-lime-700 text-white",
+}
+
+const getAreaList = (areaValue) => {
+  if (Array.isArray(areaValue)) return areaValue.filter(Boolean)
+  return areaValue ? [areaValue] : []
+}
+
+const getAreaLabel = (areaValue) => {
+  const list = getAreaList(areaValue)
+  return list.length ? list.join(", ") : "Sin área"
+}
+
+const getPrimaryArea = (areaValue) => {
+  const list = getAreaList(areaValue)
+  return list[0] || "Sin área"
+}
+
+const getComponentColor = (areaValue) => {
+  const primary = getPrimaryArea(areaValue)
+  return componentColors[primary] || areaStyles[primary] || "bg-brand-700 text-white"
+}
+
+const getPriorityStyle = (priorityValue) => {
+  const text = (priorityValue || "").toLowerCase()
+  if (text.includes("alta") || text.includes("urgente") || text.includes("crítico")) {
+    return "border-rose-200 bg-rose-50/40"
+  }
+  if (text.includes("media")) {
+    return "border-amber-200 bg-amber-50/40"
+  }
+  if (text.includes("baja")) {
+    return "border-emerald-200 bg-emerald-50/40"
+  }
+  return "border-slate-200"
+}
+
+const getTipoIcon = (tipoValue) => {
+  const text = (tipoValue || "").toLowerCase()
+  if (text.includes("reunión") || text.includes("reunion")) return Users
+  if (text.includes("capacitación") || text.includes("capacitacion"))
+    return Presentation
+  if (text.includes("seguimiento") || text.includes("kpi")) return BarChart3
+  if (text.includes("comunicación") || text.includes("comunicacion"))
+    return Megaphone
+  if (text.includes("seguridad")) return ShieldCheck
+  return ClipboardList
 }
 
 const formatDateTime = (date) =>
@@ -179,7 +243,8 @@ const mapRowsToEvents = (rows) =>
           descripcion: item[columnMap.descripcion] || "Sin descripción.",
           responsable: item[columnMap.responsable] || "Sin asignar",
           tipo: item[columnMap.tipo] || "General",
-          area: item[columnMap.area] || "Sin área",
+          prioridad: item["Prioridad"] || "Media",
+          area: item[columnMap.area] || [],
           enlace: item[columnMap.enlace] || "",
           fecha,
           hora: hora || "09:00",
@@ -203,7 +268,8 @@ const mapApiEvents = (rows) =>
           descripcion: item.descripcion || "Sin descripción.",
           responsable: item.responsable || "Sin asignar",
           tipo: item.tipo || "General",
-          area: item.area || "Sin área",
+          prioridad: item.prioridad || "Media",
+          area: item.area || [],
           enlace: item.enlace || "",
           fecha: item.fecha,
           hora: item.hora || "09:00",
@@ -322,7 +388,7 @@ const mapGridToEvents = (gridRows) => {
               descripcion: activity,
               responsable: "Sin asignar",
               tipo,
-              area: "Sin área",
+              area: [],
               enlace: "",
               fecha: eventDate.toISOString().slice(0, 10),
               hora: "09:00",
@@ -359,6 +425,10 @@ export default function CompanyCalendar() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [isKioskMode, setIsKioskMode] = useState(false)
   const [now, setNow] = useState(new Date())
+  const [searchQuery, setSearchQuery] = useState("")
+  const weeklyScrollRef = useRef(null)
+  const [presentationActive, setPresentationActive] = useState(false)
+  const [presentationIndex, setPresentationIndex] = useState(0)
   const [formData, setFormData] = useState({
     fecha: "",
     hora: "09:00",
@@ -366,11 +436,14 @@ export default function CompanyCalendar() {
     descripcion: "",
     responsable: "",
     tipo: "",
-    area: "",
+    prioridad: "Media",
+    area: [],
     enlace: "",
   })
   const [formError, setFormError] = useState("")
   const [formSuccess, setFormSuccess] = useState("")
+  const [showCsvPreview, setShowCsvPreview] = useState(false)
+  const [csvPreview, setCsvPreview] = useState("")
 
   const fetchEvents = useCallback(
     async ({ isInitial = false, isManual = false } = {}) => {
@@ -487,21 +560,20 @@ export default function CompanyCalendar() {
     () => [...eventsData, ...localEvents],
     [eventsData, localEvents]
   )
-  const todayKey = useMemo(() => {
-    const today = new Date()
-    return today.toISOString().slice(0, 10)
-  }, [])
-  const todayEvents = useMemo(() => {
-    return allEvents
-      .filter((event) => event.extendedProps.fecha === todayKey)
-      .sort((a, b) => a.start.getTime() - b.start.getTime())
-  }, [allEvents, todayKey])
   const availableTypes = useMemo(() => {
     const types = new Set(allEvents.map((event) => event.extendedProps.tipo))
     return ["Todos", ...Array.from(types)]
   }, [allEvents])
   const availableAreas = useMemo(() => {
-    const areas = new Set(allEvents.map((event) => event.extendedProps.area))
+    const areas = new Set()
+    allEvents.forEach((event) => {
+      const list = getAreaList(event.extendedProps.area)
+      if (list.length === 0) {
+        areas.add("Sin área")
+      } else {
+        list.forEach((area) => areas.add(area))
+      }
+    })
     return ["Todas", ...Array.from(areas)]
   }, [allEvents])
 
@@ -513,12 +585,61 @@ export default function CompanyCalendar() {
       )
     }
     if (filterArea !== "Todas") {
-      filtered = filtered.filter(
-        (event) => event.extendedProps.area === filterArea
-      )
+      filtered = filtered.filter((event) => {
+        const list = getAreaList(event.extendedProps.area)
+        if (filterArea === "Sin área") return list.length === 0
+        return list.includes(filterArea)
+      })
+    }
+    if (searchQuery.trim().length > 0) {
+      const query = searchQuery.trim().toLowerCase()
+      filtered = filtered.filter((event) => {
+        const areaText = getAreaLabel(event.extendedProps.area).toLowerCase()
+        return (
+          event.title.toLowerCase().includes(query) ||
+          event.extendedProps.descripcion.toLowerCase().includes(query) ||
+          event.extendedProps.responsable.toLowerCase().includes(query) ||
+          event.extendedProps.tipo.toLowerCase().includes(query) ||
+          areaText.includes(query)
+        )
+      })
     }
     return filtered
-  }, [allEvents, filterType, filterArea])
+  }, [allEvents, filterType, filterArea, searchQuery])
+
+  const todayKey = useMemo(() => {
+    const today = new Date()
+    return today.toISOString().slice(0, 10)
+  }, [])
+  const todayEvents = useMemo(() => {
+    return events
+      .filter((event) => event.extendedProps.fecha === todayKey)
+      .sort((a, b) => a.start.getTime() - b.start.getTime())
+  }, [events, todayKey])
+  const upcomingEvents = useMemo(() => {
+    const nowTime = now.getTime()
+    return events
+      .filter((event) => event.start.getTime() >= nowTime)
+      .sort((a, b) => a.start.getTime() - b.start.getTime())
+      .slice(0, 8)
+  }, [events, now])
+  const weeklySummary = useMemo(() => {
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    const days = Array.from({ length: 7 }).map((_, index) => {
+      const date = new Date(start)
+      date.setDate(start.getDate() + index)
+      const key = date.toISOString().slice(0, 10)
+      const items = events
+        .filter((event) => event.extendedProps.fecha === key)
+        .sort((a, b) => a.start.getTime() - b.start.getTime())
+      return { date, key, items }
+    })
+    return days
+  }, [events])
+  const orderedPresentationEvents = useMemo(() => {
+    return [...events].sort((a, b) => a.start.getTime() - b.start.getTime())
+  }, [events])
 
   const handleViewChange = (viewName) => {
     const api = calendarRef.current?.getApi()
@@ -542,18 +663,34 @@ export default function CompanyCalendar() {
 
   const renderEventContent = (eventInfo) => {
     const tipo = eventInfo.event.extendedProps.tipo
-    const area = eventInfo.event.extendedProps.area || "Sin área"
-    const areaClass = areaStyles[area] ?? "bg-brand-700 text-white"
+    const area = getPrimaryArea(eventInfo.event.extendedProps.area)
+    const areaClass = getComponentColor(eventInfo.event.extendedProps.area)
     const typeClass = typeStyles[tipo] ?? "bg-brand-700 text-white"
     const hasArea = area && area !== "Sin área"
     const pillClass = hasArea ? areaClass : typeClass
 
     if (eventInfo.view.type === "dayGridMonth") {
+      const enlace = eventInfo.event.extendedProps.enlace
       return (
-        <div
-          className={`w-full truncate rounded-full px-3 py-1 text-[12px] font-semibold ${pillClass}`}
-        >
-          {eventInfo.event.title}
+        <div className="relative w-full">
+          <div
+            className={`w-full truncate rounded-full px-3 py-1 text-[12px] font-semibold ${pillClass}`}
+          >
+            {eventInfo.event.title}
+          </div>
+          {enlace ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                window.open(enlace, "_blank", "noopener,noreferrer")
+              }}
+              className="absolute -top-2 right-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-brand-700 shadow-sm"
+            >
+              Presentación
+            </button>
+          ) : null}
         </div>
       )
     }
@@ -586,7 +723,8 @@ export default function CompanyCalendar() {
       descripcion: "",
       responsable: "",
       tipo: "",
-      area: "",
+      prioridad: "Media",
+      area: [],
       enlace: "",
     })
   }
@@ -614,7 +752,8 @@ export default function CompanyCalendar() {
         descripcion: formData.descripcion || "Sin descripción.",
         responsable: formData.responsable || "Sin asignar",
         tipo: formData.tipo || "General",
-        area: formData.area || "Sin área",
+        prioridad: formData.prioridad || "Media",
+        area: formData.area || [],
         enlace: formData.enlace || "",
       }
 
@@ -656,7 +795,8 @@ export default function CompanyCalendar() {
         descripcion: formData.descripcion || "Sin descripción.",
         responsable: formData.responsable || "Sin asignar",
         tipo: formData.tipo || "General",
-        area: formData.area || "Sin área",
+        prioridad: formData.prioridad || "Media",
+        area: formData.area || [],
         enlace: formData.enlace || "",
         fecha: formData.fecha,
         hora: formData.hora || "09:00",
@@ -674,7 +814,7 @@ export default function CompanyCalendar() {
     resetForm()
   }
 
-  const handleExportCsv = () => {
+  const buildCsvData = () => {
     const headers = [
       "Fecha",
       "Hora",
@@ -682,7 +822,7 @@ export default function CompanyCalendar() {
       "Descripcion",
       "Responsable",
       "Tipo",
-      "Area",
+      "Componentes",
       "Enlace",
     ]
     const source = apiConfig.baseUrl ? eventsData : localEvents
@@ -693,28 +833,55 @@ export default function CompanyCalendar() {
       event.extendedProps.descripcion,
       event.extendedProps.responsable,
       event.extendedProps.tipo,
-      event.extendedProps.area,
+      getAreaLabel(event.extendedProps.area),
       event.extendedProps.enlace,
     ])
     const csv = [headers, ...rows]
       .map((row) =>
         row
           .map((cell) => `"${(cell ?? "").toString().replace(/"/g, '""')}"`)
-          .join(",")
+          .join(";")
       )
       .join("\n")
+    return { headers, rows, csv }
+  }
 
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" })
+  const handleExportCsv = () => {
+    const { csv } = buildCsvData()
+    const bom = "\uFEFF"
+    const blob = new Blob([bom + csv], { type: "text/csv;charset=utf-8;" })
     const url = URL.createObjectURL(blob)
     const link = document.createElement("a")
     link.href = url
-    link.download = "eventos-calendario.csv"
+    const today = new Date().toISOString().slice(0, 10)
+    link.download = `eventos-calendario-${today}.csv`
     link.click()
     URL.revokeObjectURL(url)
   }
 
+  const handlePreviewCsv = () => {
+    const { csv } = buildCsvData()
+    setCsvPreview(csv)
+    setShowCsvPreview(true)
+  }
+
+  const handleExportXlsx = () => {
+    const { headers, rows } = buildCsvData()
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...rows])
+    const workbook = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Eventos")
+    const today = new Date().toISOString().slice(0, 10)
+    XLSX.writeFile(workbook, `eventos-calendario-${today}.xlsx`)
+  }
+
   const handleEditEvent = (event) => {
     setEditingEventId(event.id)
+    const areaValue = event.extendedProps.area
+    const areaList = Array.isArray(areaValue)
+      ? areaValue
+      : areaValue
+        ? [areaValue]
+        : []
     setFormData({
       fecha: event.extendedProps.fecha,
       hora: event.extendedProps.hora || "09:00",
@@ -722,7 +889,8 @@ export default function CompanyCalendar() {
       descripcion: event.extendedProps.descripcion || "",
       responsable: event.extendedProps.responsable || "",
       tipo: event.extendedProps.tipo || "",
-      area: event.extendedProps.area || "",
+      prioridad: event.extendedProps.prioridad || "Media",
+      area: areaList,
       enlace: event.extendedProps.enlace || "",
     })
   }
@@ -739,6 +907,38 @@ export default function CompanyCalendar() {
       .catch(() => setFormError("No se pudo eliminar en el backend."))
       .finally(() => setIsDeleting(false))
   }
+
+  const scrollWeekly = (direction) => {
+    const container = weeklyScrollRef.current
+    if (!container) return
+    const cardWidth = 304
+    container.scrollBy({
+      left: direction === "next" ? cardWidth : -cardWidth,
+      behavior: "smooth",
+    })
+  }
+
+  useEffect(() => {
+    if (!presentationActive) return
+    if (orderedPresentationEvents.length === 0) return
+
+    const currentEvent =
+      orderedPresentationEvents[presentationIndex] ??
+      orderedPresentationEvents[0]
+    setSelectedEvent(currentEvent)
+    setSheetOpen(true)
+    calendarRef.current?.getApi().gotoDate(currentEvent.start)
+    calendarRef.current?.getApi().changeView("timeGridDay")
+
+    const timer = setInterval(() => {
+      setPresentationIndex((prev) => {
+        const nextIndex = (prev + 1) % orderedPresentationEvents.length
+        return nextIndex
+      })
+    }, 30000)
+
+    return () => clearInterval(timer)
+  }, [presentationActive, presentationIndex, orderedPresentationEvents])
 
   const handleToggleKiosk = () => {
     setIsKioskMode((prev) => !prev)
@@ -826,6 +1026,16 @@ export default function CompanyCalendar() {
             </div>
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
               <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant={presentationActive ? "default" : "outline"}
+                  onClick={() => {
+                    if (events.length === 0) return
+                    setPresentationActive((prev) => !prev)
+                    setPresentationIndex(0)
+                  }}
+                >
+                  {presentationActive ? "Detener presentación" : "Presentación"}
+                </Button>
                 <Button variant="outline" onClick={handleToggleKiosk}>
                 <Monitor className="h-4 w-4" />
                 <span className="hidden sm:inline">
@@ -905,7 +1115,16 @@ export default function CompanyCalendar() {
               </span>
             ) : null}
           </div>
-          <div className="flex w-full flex-col gap-2 sm:max-w-lg sm:flex-row">
+          <div className="flex w-full flex-col gap-2 sm:max-w-2xl sm:flex-row">
+            <div className="flex-1">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="Buscar actividad, responsable o componente"
+                className="h-11 w-full rounded-md border border-slate-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
             <Select value={filterType} onValueChange={setFilterType}>
               <SelectTrigger className="h-11">
                 <SelectValue placeholder="Filtrar por tipo" />
@@ -971,8 +1190,192 @@ export default function CompanyCalendar() {
               eventClick={handleEventClick}
               datesSet={(info) => setCalendarTitle(info.view.title)}
               dayMaxEvents={3}
+              moreLinkText="más"
+              eventTimeFormat={{
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              }}
+              slotLabelFormat={{
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              }}
               nowIndicator
             />
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 shadow-sm">
+          <CardHeader className="border-b border-slate-100">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Próximas actividades
+                </h2>
+                <p className="text-sm text-slate-500">
+                  Vista rápida de lo que viene en las próximas fechas.
+                </p>
+              </div>
+              <Badge variant="secondary">
+                {upcomingEvents.length} próximas
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="grid gap-3 p-6">
+            {upcomingEvents.length === 0 ? (
+              <p className="text-sm text-slate-500">
+                No hay actividades próximas registradas.
+              </p>
+            ) : (
+              upcomingEvents.map((event) => {
+                const TipoIcon = getTipoIcon(event.extendedProps.tipo)
+                return (
+                <button
+                  key={event.id}
+                  type="button"
+                  onClick={() => handleEventClick({ event })}
+                  className={`group flex w-full flex-col gap-3 rounded-2xl border bg-gradient-to-br from-white via-white to-brand-50/50 p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-lg ${getPriorityStyle(
+                    event.extendedProps.prioridad
+                  )}`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-lg font-semibold text-slate-900">
+                        <TipoIcon className="h-5 w-5 text-slate-400" />
+                        <span className="break-words">{event.title}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="rounded-full bg-slate-100 px-2 py-1">
+                          {formatDateOnly(event.start)}
+                        </span>
+                        <span className="rounded-full bg-slate-100 px-2 py-1">
+                          {formatShortTime(event.start)}
+                        </span>
+                        <span className="rounded-full bg-slate-100 px-2 py-1">
+                          Resp.: {event.extendedProps.responsable}
+                        </span>
+                      </div>
+                    </div>
+                    <Badge className={getComponentColor(event.extendedProps.area)}>
+                      {getAreaLabel(event.extendedProps.area)}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="rounded-full border border-slate-200 px-2 py-1">
+                      Tipo: {event.extendedProps.tipo}
+                    </span>
+                    <span className="rounded-full border border-slate-200 px-2 py-1">
+                      Prioridad: {event.extendedProps.prioridad || "Media"}
+                    </span>
+                    {event.extendedProps.enlace ? (
+                      <span className="rounded-full border border-brand-200 bg-brand-50 px-2 py-1 text-brand-700">
+                        Presentación disponible
+                      </span>
+                    ) : null}
+                  </div>
+                  {event.extendedProps.enlace ? (
+                    <div className="mt-1">
+                      <Button asChild size="sm" className="shadow-sm">
+                        <a
+                          href={event.extendedProps.enlace}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Ver presentación
+                        </a>
+                      </Button>
+                    </div>
+                  ) : null}
+                </button>
+              )})
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 shadow-sm">
+          <CardHeader className="border-b border-slate-100">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Resumen semanal
+                </h2>
+                <p className="text-sm text-slate-500">
+                  Conteo diario y actividades destacadas.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Badge variant="secondary">Próximos 7 días</Badge>
+                <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-white p-1">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    onClick={() => scrollWeekly("prev")}
+                    aria-label="Anterior"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    onClick={() => scrollWeekly("next")}
+                    aria-label="Siguiente"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="p-6">
+            <div
+              ref={weeklyScrollRef}
+              className="no-scrollbar flex snap-x snap-mandatory gap-4 overflow-x-auto pb-2"
+            >
+              {weeklySummary.map((day) => (
+                <div
+                  key={day.key}
+                  className="w-72 shrink-0 snap-start rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900">
+                      {formatDateOnly(day.date)}
+                    </p>
+                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
+                      {day.items.length} actividades
+                    </span>
+                  </div>
+                  {day.items.length === 0 ? (
+                    <p className="mt-3 text-xs text-slate-500">
+                      Sin actividades registradas.
+                    </p>
+                  ) : (
+                    <div className="mt-3 grid gap-2 text-sm text-slate-600">
+                      {day.items.slice(0, 3).map((event) => (
+                        <button
+                          key={event.id}
+                          type="button"
+                          onClick={() => handleEventClick({ event })}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-left text-xs text-slate-700 hover:border-brand-200"
+                        >
+                          <span className="truncate">
+                            {formatShortTime(event.start)} · {event.title}
+                          </span>
+                          <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500">
+                            {getPrimaryArea(event.extendedProps.area)}
+                          </span>
+                        </button>
+                      ))}
+                      {day.items.length > 3 ? (
+                        <span className="text-xs text-slate-400">
+                          +{day.items.length - 3} más
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </CardContent>
         </Card>
 
@@ -996,34 +1399,64 @@ export default function CompanyCalendar() {
                 No hay actividades registradas para hoy.
               </p>
             ) : (
-              todayEvents.map((event) => (
+              todayEvents.map((event) => {
+                const TipoIcon = getTipoIcon(event.extendedProps.tipo)
+                return (
                 <button
                   key={event.id}
                   type="button"
                   onClick={() => handleEventClick({ event })}
-                  className="flex w-full flex-col gap-2 rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-brand-200 hover:shadow-md"
+                  className={`group flex w-full flex-col gap-3 rounded-2xl border bg-gradient-to-br from-white via-white to-brand-50/50 p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-lg ${getPriorityStyle(
+                    event.extendedProps.prioridad
+                  )}`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-base font-semibold text-slate-900">
-                      {event.title}
-                    </p>
-                    <Badge
-                      className={
-                        areaStyles[event.extendedProps.area] ??
-                        typeStyles[event.extendedProps.tipo] ??
-                        "bg-brand-700 text-white"
-                      }
-                    >
-                      {event.extendedProps.area || event.extendedProps.tipo}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-lg font-semibold text-slate-900">
+                        <TipoIcon className="h-5 w-5 text-slate-400" />
+                        <span className="break-words">{event.title}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="rounded-full bg-slate-100 px-2 py-1">
+                          {formatShortTime(event.start)}
+                        </span>
+                        <span className="rounded-full bg-slate-100 px-2 py-1">
+                          Resp.: {event.extendedProps.responsable}
+                        </span>
+                      </div>
+                    </div>
+                    <Badge className={getComponentColor(event.extendedProps.area)}>
+                      {getAreaLabel(event.extendedProps.area)}
                     </Badge>
                   </div>
-                  <div className="flex flex-wrap gap-3 text-sm text-slate-500">
-                    <span>{formatShortTime(event.start)}</span>
-                    <span>Área: {event.extendedProps.area}</span>
-                    <span>Resp.: {event.extendedProps.responsable}</span>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="rounded-full border border-slate-200 px-2 py-1">
+                      Tipo: {event.extendedProps.tipo}
+                    </span>
+                    <span className="rounded-full border border-slate-200 px-2 py-1">
+                      Prioridad: {event.extendedProps.prioridad || "Media"}
+                    </span>
+                    {event.extendedProps.enlace ? (
+                      <span className="rounded-full border border-brand-200 bg-brand-50 px-2 py-1 text-brand-700">
+                        Presentación disponible
+                      </span>
+                    ) : null}
                   </div>
+                  {event.extendedProps.enlace ? (
+                    <div className="mt-1">
+                      <Button asChild size="sm" className="shadow-sm">
+                        <a
+                          href={event.extendedProps.enlace}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Ver presentación
+                        </a>
+                      </Button>
+                    </div>
+                  ) : null}
                 </button>
-              ))
+              )})
             )}
           </CardContent>
         </Card>
@@ -1037,14 +1470,22 @@ export default function CompanyCalendar() {
                   Registrar nueva actividad
                 </h2>
                 <p className="text-sm text-slate-500">
-                  Completa el formulario para alimentar el calendario y exporta
-                  el CSV si lo necesitas.
+                  Completa los campos clave y guarda. Puedes exportar el CSV en
+                  formato claro para Excel.
                 </p>
               </div>
-              <Button variant="outline" onClick={handleExportCsv}>
-                <Download className="h-4 w-4" />
-                Descargar CSV
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" onClick={handlePreviewCsv}>
+                  Vista previa CSV
+                </Button>
+                <Button variant="outline" onClick={handleExportCsv}>
+                  <Download className="h-4 w-4" />
+                  Descargar CSV
+                </Button>
+                <Button variant="outline" onClick={handleExportXlsx}>
+                  Exportar Excel
+                </Button>
+              </div>
             </div>
           </CardHeader>
           <CardContent className="grid gap-4 p-6">
@@ -1115,23 +1556,92 @@ export default function CompanyCalendar() {
                   placeholder="Ej. Reunión, Capacitación"
                   className="h-10 rounded-md border border-slate-200 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
                 />
+                <span className="text-xs text-slate-400">
+                  Opcional, describe el tipo general
+                </span>
               </label>
               <label className="flex flex-col gap-1 text-sm font-medium text-slate-700">
-                Área responsable (Componentes)
+                Prioridad
                 <select
-                  value={formData.area}
+                  value={formData.prioridad}
                   onChange={(event) =>
-                    handleFormChange("area", event.target.value)
+                    handleFormChange("prioridad", event.target.value)
                   }
                   className="h-10 rounded-md border border-slate-200 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
                 >
-                  <option value="">Selecciona un componente</option>
-                  {componentOptions.map((component) => (
-                    <option key={component} value={component}>
-                      {component}
-                    </option>
-                  ))}
+                  <option value="Alta">Alta</option>
+                  <option value="Media">Media</option>
+                  <option value="Baja">Baja</option>
                 </select>
+                <span className="text-xs text-slate-400">
+                  Controla el estilo visual de la tarjeta
+                </span>
+              </label>
+              <label className="flex flex-col gap-1 text-sm font-medium text-slate-700">
+                Área responsable (Componentes)
+                <div className="rounded-md border border-slate-200 bg-white p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                    <span>Selecciona uno o varios componentes</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleFormChange("area", componentOptions)}
+                        className="rounded-md border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+                      >
+                        Seleccionar todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleFormChange("area", [])}
+                        className="rounded-md border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+                      >
+                        Limpiar selección
+                      </button>
+                    </div>
+                  </div>
+                  {formData.area.length > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {formData.area.map((area) => (
+                        <span
+                          key={area}
+                          className="rounded-full bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-800"
+                        >
+                          {area}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                    {componentOptions.map((component) => {
+                      const checked = formData.area.includes(component)
+                      return (
+                        <label
+                          key={component}
+                          className={`flex items-center gap-2 rounded-md border px-2 py-2 text-sm transition ${
+                            checked
+                              ? "border-brand-300 bg-brand-50 text-brand-900"
+                              : "border-slate-200 text-slate-600"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(event) => {
+                              const next = event.target.checked
+                                ? [...formData.area, component]
+                                : formData.area.filter(
+                                    (item) => item !== component
+                                  )
+                              handleFormChange("area", next)
+                            }}
+                            className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                          />
+                          <span>{component}</span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                </div>
               </label>
             </div>
             <label className="flex flex-col gap-1 text-sm font-medium text-slate-700">
@@ -1172,10 +1682,12 @@ export default function CompanyCalendar() {
                 />
               </label>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
               <Button
                 onClick={handleAddEvent}
                 disabled={isSaving || !formData.fecha || !formData.actividad}
+                className="w-full sm:w-auto"
+                size="lg"
               >
                 <Plus className="h-4 w-4" />
                 {editingEventId ? "Actualizar actividad" : "Guardar actividad"}
@@ -1183,6 +1695,7 @@ export default function CompanyCalendar() {
               <Button
                 variant="ghost"
                 onClick={resetForm}
+                className="w-full sm:w-auto"
               >
                 Limpiar
               </Button>
@@ -1190,6 +1703,7 @@ export default function CompanyCalendar() {
                 <Button
                   variant="outline"
                   onClick={() => setEditingEventId(null)}
+                  className="w-full sm:w-auto"
                 >
                   Cancelar edición
                 </Button>
@@ -1282,6 +1796,11 @@ export default function CompanyCalendar() {
             <SheetDescription>
               Información completa y enlaces relevantes.
             </SheetDescription>
+            {presentationActive ? (
+              <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-800">
+                Presentación en curso · {formatDateOnly(selectedEvent?.start || new Date())}
+              </div>
+            ) : null}
           </SheetHeader>
 
           {selectedEvent ? (
@@ -1294,11 +1813,11 @@ export default function CompanyCalendar() {
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
                       className={
-                        areaStyles[selectedEvent.extendedProps.area] ??
+                        areaStyles[getPrimaryArea(selectedEvent.extendedProps.area)] ??
                         "bg-brand-700 text-white"
                       }
                     >
-                      {selectedEvent.extendedProps.area || "Sin área"}
+                      {getAreaLabel(selectedEvent.extendedProps.area)}
                     </Badge>
                     <Badge
                       className={
@@ -1345,7 +1864,7 @@ export default function CompanyCalendar() {
                     Área
                   </p>
                   <p className="text-sm font-medium text-slate-900">
-                    {selectedEvent.extendedProps.area || "Sin área"}
+                    {getAreaLabel(selectedEvent.extendedProps.area)}
                   </p>
                 </div>
                 <div>
@@ -1364,14 +1883,26 @@ export default function CompanyCalendar() {
                   Enlace
                 </p>
                 {selectedEvent.extendedProps.enlace ? (
-                  <a
-                    className="mt-2 inline-flex items-center gap-2 text-sm font-medium text-brand-700 hover:text-brand-900"
-                    href={selectedEvent.extendedProps.enlace}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Abrir recurso
-                  </a>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button asChild>
+                      <a
+                        href={selectedEvent.extendedProps.enlace}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Presentación
+                      </a>
+                    </Button>
+                    <Button variant="outline" asChild>
+                      <a
+                        href={selectedEvent.extendedProps.enlace}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Abrir enlace
+                      </a>
+                    </Button>
+                  </div>
                 ) : (
                   <p className="mt-2 text-sm text-slate-500">
                     Sin enlace asociado.
@@ -1384,6 +1915,32 @@ export default function CompanyCalendar() {
               Selecciona un evento para ver el detalle.
             </p>
           )}
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={showCsvPreview} onOpenChange={setShowCsvPreview}>
+        <SheetContent side="right" className="w-full sm:max-w-2xl">
+          <SheetHeader>
+            <SheetTitle>Vista previa CSV</SheetTitle>
+            <SheetDescription>
+              Revisa el archivo antes de descargarlo. Separador: punto y coma.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="mt-4 flex flex-col gap-4">
+            <textarea
+              readOnly
+              value={csvPreview}
+              className="h-[60vh] w-full rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700"
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={handleExportCsv}>
+                Descargar CSV
+              </Button>
+              <Button variant="outline" onClick={handleExportXlsx}>
+                Exportar Excel
+              </Button>
+            </div>
+          </div>
         </SheetContent>
       </Sheet>
     </div>
