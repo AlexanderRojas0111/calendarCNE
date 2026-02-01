@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: calendar-backend
+    env: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npx json-server --watch db/db.json --port $PORT
+    autoDeploy: true
